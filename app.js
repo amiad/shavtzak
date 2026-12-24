@@ -1,4 +1,54 @@
-// --- 1. חוקי שיבוץ מודולריים ---
+// --- 1. עזר ונרמול ---
+function normalizeRole(val) {
+  const s = String(val || "").trim();
+  if (s === "חמל" || s === 'חמ"ל') return 'חמ"ל';
+  return s;
+}
+
+function parseTomorrowHour(val) {
+  const m = String(val || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  return 24 + Number(m[1]) + Number(m[2]) / 60;
+}
+
+function formatHourForInput(val) {
+  if (val == null || Number.isNaN(val)) return "";
+  const mod = ((val % 24) + 24) % 24;
+  const h = Math.floor(mod);
+  const min = Math.round((mod - h) * 60);
+  const hh = String(h === 24 ? 0 : h).padStart(2, "0");
+  const mm = String(min).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function cellText(cell) {
+  if (!cell || cell.value == null) return "";
+  if (typeof cell.value === "object" && cell.value.richText) {
+    return cell.value.richText.map((r) => r.text).join("").trim();
+  }
+  return String(cell.value).trim();
+}
+
+function parseRange(rangeStr) {
+  const m = String(rangeStr || "").trim().match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
+  if (!m) return null;
+  const colToNum = (col) =>
+    col.toUpperCase().split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0);
+  return {
+    startCol: colToNum(m[1]),
+    startRow: Number(m[2]),
+    endCol: colToNum(m[3]),
+    endRow: Number(m[4]),
+  };
+}
+
+function parseHour(val, offset = 0) {
+  const m = String(val || "").trim().match(/(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return offset + Number(m[1]) + Number(m[2]) / 60;
+}
+
+// --- 2. חוקי שיבוץ מודולריים ---
 const DEFAULT_RULES = [
   {
     id: "availability",
@@ -8,11 +58,18 @@ const DEFAULT_RULES = [
       if (status === "יוצא" || status === "גימלים" || status === "לא זמין") {
         return { pass: false };
       }
+
       const match = status.match(/חוזר\s+(\d{1,2}):(\d{2})/);
-      if (match) {
-        const availableFrom = 24 + Number(match[1]) + Number(match[2]) / 60;
-        if (slot.start < availableFrom) return { pass: false };
+      const arriveFrom =
+        soldier.arriveAt ?? (match ? 24 + Number(match[1]) + Number(match[2]) / 60 : null);
+      if (arriveFrom != null && slot.start < arriveFrom) {
+        return { pass: false };
       }
+
+      if (soldier.leaveAt != null && slot.end > soldier.leaveAt) {
+        return { pass: false };
+      }
+
       return { pass: true, costDelta: 0 };
     },
   },
@@ -119,8 +176,14 @@ const DEFAULT_RULES = [
   },
 ];
 
-// --- 2. מנוע השיבוץ ---
-function generateTomorrowSchedule({ soldiers, postRules, tomorrowSlots, yesterdayShifts, rules = DEFAULT_RULES }) {
+// --- 3. מנוע השיבוץ ---
+function generateTomorrowSchedule({
+  soldiers,
+  postRules,
+  tomorrowSlots,
+  yesterdayShifts,
+  rules = DEFAULT_RULES,
+}) {
   const postRulesMap = new Map(postRules.map((p) => [p.post, p]));
   const assignedBySoldier = new Map(soldiers.map((s) => [s.id, []]));
   const historyBySoldier = new Map(
@@ -209,34 +272,7 @@ function generateTomorrowSchedule({ soldiers, postRules, tomorrowSlots, yesterda
   return { assignments, warnings: [...new Set(warnings)] };
 }
 
-// --- 3. קריאה וכתיבה לאקסל ---
-function cellText(cell) {
-  if (!cell || cell.value == null) return "";
-  if (typeof cell.value === "object" && cell.value.richText) {
-    return cell.value.richText.map((r) => r.text).join("").trim();
-  }
-  return String(cell.value).trim();
-}
-
-function parseRange(rangeStr) {
-  const m = String(rangeStr || "").trim().match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
-  if (!m) return null;
-  const colToNum = (col) =>
-    col.toUpperCase().split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0);
-  return {
-    startCol: colToNum(m[1]),
-    startRow: Number(m[2]),
-    endCol: colToNum(m[3]),
-    endRow: Number(m[4]),
-  };
-}
-
-function parseHour(val, offset = 0) {
-  const m = String(val || "").trim().match(/(\d{1,2}):(\d{2})/);
-  if (!m) return null;
-  return offset + Number(m[1]) + Number(m[2]) / 60;
-}
-
+// --- 4. קריאה וכתיבה לאקסל ---
 async function readWorkbookData(file) {
   const buf = await file.arrayBuffer();
   const wb = new ExcelJS.Workbook();
@@ -255,15 +291,18 @@ async function readWorkbookData(file) {
     if (rowNumber === 1) return;
     const name = cellText(row.getCell(1));
     if (!name) return;
+
     soldiers.push({
       id: `s_${rowNumber}`,
       name,
       platoon: cellText(row.getCell(2)),
-      roles: cellText(row.getCell(3)).split(",").map((x) => x.trim()).filter(Boolean),
-      preferredType: cellText(row.getCell(4)),
+      roles: cellText(row.getCell(3)).split(",").map(normalizeRole).filter(Boolean),
+      preferredType: normalizeRole(cellText(row.getCell(4))),
       status: cellText(row.getCell(5)) || "בבסיס",
-      extraRestHours: Number(cellText(row.getCell(6)) || 0),
-      compensationPenalty: Number(cellText(row.getCell(7)) || 0),
+      leaveAt: parseTomorrowHour(cellText(row.getCell(6))),
+      arriveAt: parseTomorrowHour(cellText(row.getCell(7))),
+      extraRestHours: Number(cellText(row.getCell(8)) || 0),
+      compensationPenalty: Number(cellText(row.getCell(9)) || 0),
     });
   });
 
@@ -276,14 +315,14 @@ async function readWorkbookData(file) {
 
     const rule = {
       post,
-      postType: cellText(row.getCell(2)) || "regular",
+      postType: normalizeRole(cellText(row.getCell(2))) || "רגיל",
       range: cellText(row.getCell(3)),
       timeRange: cellText(row.getCell(4)),
       duration: Number(cellText(row.getCell(5)) || 2),
       count: Number(cellText(row.getCell(6)) || 1),
       preferredRestAfter: Number(cellText(row.getCell(7)) || 6),
       minRestAfter: Number(cellText(row.getCell(8)) || 4),
-      requiredRole: cellText(row.getCell(9)) || "",
+      requiredRole: normalizeRole(cellText(row.getCell(9))),
       samePlatoon: cellText(row.getCell(10)) === "כן",
       priority: Number(cellText(row.getCell(11)) || 5),
     };
@@ -376,21 +415,39 @@ async function downloadStarterTemplate() {
   const wb = new ExcelJS.Workbook();
 
   const roster = wb.addWorksheet("מצבה");
-  roster.addRow(["שם", "מחלקה", "תפקידים", "תפקיד מועדף", "סטטוס", "תוספת מנוחה (שעות)", "קנס פיצוי"]);
-  roster.addRow(["דני", "א", "fighter", "regular", "בבסיס", 0, 0]);
-  roster.addRow(["יוסי", "א", "fighter,commander", "command", "בבסיס", 0, 0]);
-  roster.addRow(["נועה", "ב", "fighter,hamal", "hamal", "בבסיס", 0, 0]);
-  roster.addRow(["אורי", "ב", "fighter,commander", "command", "יוצא", 0, 0]);
+  roster.addRow([
+    "שם",
+    "מחלקה",
+    "תפקידים",
+    "תפקיד מועדף",
+    "סטטוס",
+    "שעת יציאה",
+    "שעת הגעה",
+    "תוספת מנוחה (שעות)",
+    "קנס פיצוי",
+  ]);
+  roster.addRow(["דני", 1, "לוחם", "רגיל", "בבסיס", "", "", 0, 0]);
+  roster.addRow(["יוסי", 1, 'לוחם, מפקד', "פיקוד", "בבסיס", "", "10:00", 0, 0]);
+  roster.addRow(["נועה", 2, 'לוחם, חמ"ל', 'חמ"ל', "בבסיס", "14:00", "", 0, 0]);
+  roster.addRow(["אורי", 3, "לוחם, מפקד", "פיקוד", "יוצא", "", "", 0, 0]);
 
   const rules = wb.addWorksheet("כללים");
   rules.addRow([
-    "עמדה", "סוג", "טווח תאים", "טווח שעות", "אורך (שעות)",
-    "כמות", "מנוחה מועדפת אחרי", "מנוחה מינימלית אחרי",
-    "כשירות חובה", "אותה מחלקה", "עדיפות",
+    "עמדה",
+    "סוג",
+    "טווח תאים",
+    "טווח שעות",
+    "אורך (שעות)",
+    "כמות",
+    "מנוחה מועדפת אחרי",
+    "מנוחה מינימלית אחרי",
+    "כשירות חובה",
+    "אותה מחלקה",
+    "עדיפות",
   ]);
-  rules.addRow(["חמ\"ל", "hamal", "B2:B3", "00:00-12:00", 6, 1, 12, 8, "hamal", "לא", 10]);
-  rules.addRow(["כרמל", "command", "C2:C2", "08:00-12:00", 4, 2, 8, 6, "commander", "כן", 9]);
-  rules.addRow(["כחול", "regular", "D2:D5", "00:00-08:00", 2, 1, 6, 4, "fighter", "לא", 5]);
+  rules.addRow(['חמ"ל', 'חמ"ל', "B2:B3", "00:00-12:00", 6, 1, 12, 8, 'חמ"ל', "לא", 10]);
+  rules.addRow(["כרמל", "פיקוד", "C2:C2", "08:00-12:00", 4, 2, 8, 6, "מפקד", "כן", 9]);
+  rules.addRow(["כחול", "רגיל", "D2:D5", "00:00-08:00", 2, 1, 6, 4, "לוחם", "לא", 5]);
 
   wb.addWorksheet("שבצק");
 
@@ -406,7 +463,7 @@ async function downloadStarterTemplate() {
   URL.revokeObjectURL(url);
 }
 
-// --- 4. חיבור לממשק ---
+// --- 5. חיבור לממשק ---
 let loadedData = null;
 let lastAssignments = null;
 
@@ -442,13 +499,19 @@ fileInput.addEventListener("change", async (e) => {
 
 function renderSoldiersEditor(soldiers) {
   soldiersList.innerHTML = "";
-  const statuses = ["בבסיס", "יוצא", "גימלים", "חוזר 10:00", "חוזר 14:00"];
+  const statuses = ["בבסיס", "יוצא", "גימלים"];
+
   for (const s of soldiers) {
     const chip = document.createElement("div");
     chip.className = "soldier-chip";
 
-    const label = document.createElement("span");
-    label.textContent = `${s.name} (${s.platoon || "-"})`;
+    const info = document.createElement("div");
+    info.textContent = `${s.name} (מח' ${s.platoon || "-"})`;
+
+    const controls = document.createElement("div");
+    controls.style.display = "flex";
+    controls.style.gap = "4px";
+    controls.style.alignItems = "center";
 
     const select = document.createElement("select");
     for (const st of statuses) {
@@ -462,7 +525,24 @@ function renderSoldiersEditor(soldiers) {
       s.status = select.value;
     });
 
-    chip.append(label, select);
+    const arriveInput = document.createElement("input");
+    arriveInput.type = "time";
+    arriveInput.title = "שעת הגעה";
+    arriveInput.value = formatHourForInput(s.arriveAt);
+    arriveInput.addEventListener("change", () => {
+      s.arriveAt = arriveInput.value ? parseTomorrowHour(arriveInput.value) : null;
+    });
+
+    const leaveInput = document.createElement("input");
+    leaveInput.type = "time";
+    leaveInput.title = "שעת יציאה";
+    leaveInput.value = formatHourForInput(s.leaveAt);
+    leaveInput.addEventListener("change", () => {
+      s.leaveAt = leaveInput.value ? parseTomorrowHour(leaveInput.value) : null;
+    });
+
+    controls.append(select, arriveInput, leaveInput);
+    chip.append(info, controls);
     soldiersList.appendChild(chip);
   }
 }
