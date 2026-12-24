@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>מחולל שבצ"ק מקומי</title>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>מחולל שבצ"ק מקומי</h1>
+        <div class="sub">כל הקריאה, החישוב והייצוא מתבצעים בדפדפן — שום קובץ לא נשלח לשרת.</div>
+      </div>
+      <div class="row">
+        <button id="downloadTemplateBtn" class="secondary" type="button">הורד תבנית אקסל התחלתית</button>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="row">
+        <label class="file-btn">
+          בחר קובץ אקסל של היום (.xlsx)
+          <input id="fileInput" type="file" accept=".xlsx" hidden />
+        </label>
+        <span id="fileInfo" class="sub">לא נטען קובץ</span>
+      </div>
+    </section>
+
+    <section class="card" id="soldiersCard" hidden>
+      <div class="row" style="justify-content: space-between;">
+        <strong>עדכון סטטוס חיילים למחר (מתוך גיליון "מצבה")</strong>
+        <button id="generateBtn" type="button">חשב שבצ"ק למחר</button>
+      </div>
+      <div id="soldiersList" class="status-list"></div>
+    </section>
+
+    <section class="card" id="resultCard" hidden>
+      <div class="row" style="justify-content: space-between;">
+        <div class="row">
+          <strong>תצוגה מקדימה למחר</strong>
+          <span id="summaryBadge" class="badge"></span>
+        </div>
+        <button id="exportBtn" type="button" disabled>הורד אקסל למחר (.xlsx)</button>
+      </div>
+      <div id="warningsBox" class="warnings" hidden>
+        <strong>אזהרות והתפשרויות:</strong>
+        <ul id="warningsList"></ul>
+      </div>
+      <div style="overflow-x: auto;">
+        <table id="previewTable">
+          <thead>
+            <tr>
+              <th>עמדה</th>
+              <th>שעות (מצטבר)</th>
+              <th>משובצים</th>
+              <th>הערות</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
