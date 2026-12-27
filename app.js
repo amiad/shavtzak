@@ -42,17 +42,30 @@ function formatHourForInput(val) {
 
 function cellText(cell) {
   if (!cell || cell.value == null) return "";
-  if (typeof cell.value === "object" && cell.value.richText) {
-    return cell.value.richText.map((r) => r.text).join("").trim();
+  if (typeof cell.value === "object") {
+    if (cell.value.richText) {
+      return cell.value.richText.map((r) => r.text).join("").trim();
+    }
+    if (cell.value.result != null) {
+      return String(cell.value.result).trim();
+    }
+    if (cell.value.text != null) {
+      return String(cell.value.text).trim();
+    }
   }
   return String(cell.value).trim();
+}
+
+function colToNum(col) {
+  return String(col || "")
+    .toUpperCase()
+    .split("")
+    .reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0);
 }
 
 function parseRange(rangeStr) {
   const m = String(rangeStr || "").trim().match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
   if (!m) return null;
-  const colToNum = (col) =>
-    col.toUpperCase().split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0);
   return {
     startCol: colToNum(m[1]),
     startRow: Number(m[2]),
@@ -366,6 +379,10 @@ function generateTomorrowSchedule({
 
 // --- 4. קריאה וכתיבה לאקסל ---
 async function readWorkbookData(file) {
+  if (!window.ExcelJS) {
+    throw new Error("ספריית ExcelJS לא נטענה. בדוק חיבור לאינטרנט או חסימת סקריפטים.");
+  }
+
   const buf = await file.arrayBuffer();
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buf);
@@ -523,7 +540,9 @@ function cloneSheetLayout(sourceSheet, targetSheet) {
       const dstCell = dstRow.getCell(colNumber);
       dstCell.value = srcCell.value;
       if (srcCell.style) {
-        dstCell.style = JSON.parse(JSON.stringify(srcCell.style));
+        try {
+          dstCell.style = JSON.parse(JSON.stringify(srcCell.style));
+        } catch (_) {}
       }
     });
   });
@@ -532,9 +551,7 @@ function cloneSheetLayout(sourceSheet, targetSheet) {
   for (const mergeRange of merges) {
     try {
       targetSheet.mergeCells(mergeRange);
-    } catch (_) {
-      // מתעלם אם כבר מוזג
-    }
+    } catch (_) {}
   }
 }
 
@@ -545,8 +562,6 @@ function getMergeAnchorMap(sheet) {
   for (const ref of merges) {
     const m = String(ref).match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
     if (!m) continue;
-    const colToNum = (col) =>
-      col.toUpperCase().split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0);
     const r1 = Number(m[2]);
     const c1 = colToNum(m[1]);
     const r2 = Number(m[4]);
@@ -567,7 +582,9 @@ function writeAnchoredCell(sheet, anchorMap, row, col, value, templateSheet) {
   const tpl = templateSheet?.getCell(anchor.row, anchor.col);
   cell.value = value;
   if (tpl?.style) {
-    cell.style = JSON.parse(JSON.stringify(tpl.style));
+    try {
+      cell.style = JSON.parse(JSON.stringify(tpl.style));
+    } catch (_) {}
   }
 }
 
@@ -576,7 +593,11 @@ async function writeScheduleWorkbook(loaded, assignments) {
   const sourceSheet = wb.getWorksheet("שבצק") || wb.worksheets[0];
 
   const existingOut = wb.getWorksheet("שבצק_מחר");
-  if (existingOut) wb.removeWorksheet(existingOut.id);
+  if (existingOut) {
+    try {
+      wb.removeWorksheet(existingOut.id);
+    } catch (_) {}
+  }
 
   const outSheet = wb.addWorksheet("שבצק_מחר", {
     views: sourceSheet?.views
@@ -652,7 +673,11 @@ async function writeScheduleWorkbook(loaded, assignments) {
   }
 
   const oldWarn = wb.getWorksheet("אזהרות_מחר");
-  if (oldWarn) wb.removeWorksheet(oldWarn.id);
+  if (oldWarn) {
+    try {
+      wb.removeWorksheet(oldWarn.id);
+    } catch (_) {}
+  }
   const warnings = assignments.filter((a) => a.notes);
   if (warnings.length) {
     const warnSheet = wb.addWorksheet("אזהרות_מחר");
@@ -670,6 +695,10 @@ async function writeScheduleWorkbook(loaded, assignments) {
 }
 
 async function downloadStarterTemplate() {
+  if (!window.ExcelJS) {
+    alert("ספריית ExcelJS לא נטענה.");
+    return;
+  }
   const wb = new ExcelJS.Workbook();
 
   const roster = wb.addWorksheet("מצבה");
@@ -725,133 +754,165 @@ async function downloadStarterTemplate() {
 }
 
 // --- 5. חיבור לממשק ---
-let loadedData = null;
-let lastAssignments = null;
+function initApp() {
+  let loadedData = null;
+  let lastAssignments = null;
 
-const fileInput = document.getElementById("fileInput");
-const fileInfo = document.getElementById("fileInfo");
-const soldiersCard = document.getElementById("soldiersCard");
-const soldiersList = document.getElementById("soldiersList");
-const generateBtn = document.getElementById("generateBtn");
-const resultCard = document.getElementById("resultCard");
-const previewBody = document.querySelector("#previewTable tbody");
-const warningsBox = document.getElementById("warningsBox");
-const warningsList = document.getElementById("warningsList");
-const summaryBadge = document.getElementById("summaryBadge");
-const exportBtn = document.getElementById("exportBtn");
-const downloadTemplateBtn = document.getElementById("downloadTemplateBtn");
+  const fileInput = document.getElementById("fileInput");
+  const fileInfo = document.getElementById("fileInfo");
+  const soldiersCard = document.getElementById("soldiersCard");
+  const soldiersList = document.getElementById("soldiersList");
+  const generateBtn = document.getElementById("generateBtn");
+  const resultCard = document.getElementById("resultCard");
+  const previewBody = document.querySelector("#previewTable tbody");
+  const warningsBox = document.getElementById("warningsBox");
+  const warningsList = document.getElementById("warningsList");
+  const summaryBadge = document.getElementById("summaryBadge");
+  const exportBtn = document.getElementById("exportBtn");
+  const downloadTemplateBtn = document.getElementById("downloadTemplateBtn");
 
-downloadTemplateBtn.addEventListener("click", downloadStarterTemplate);
-
-fileInput.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  try {
-    loadedData = await readWorkbookData(file);
-    fileInfo.textContent = `${file.name} — ${loadedData.soldiers.length} חיילים, ${loadedData.tomorrowSlots.length} משבצות`;
-    renderSoldiersEditor(loadedData.soldiers);
-    soldiersCard.hidden = false;
-    resultCard.hidden = true;
-    exportBtn.disabled = true;
-  } catch (err) {
-    alert(err.message || "שגיאה בקריאת הקובץ");
+  if (!fileInput) {
+    console.error("לא נמצא אלמנט fileInput ב-DOM");
+    return;
   }
-});
 
-function renderSoldiersEditor(soldiers) {
-  soldiersList.innerHTML = "";
-  const statuses = ["בבסיס", "יוצא", "גימלים"];
+  downloadTemplateBtn?.addEventListener("click", downloadStarterTemplate);
 
-  for (const s of soldiers) {
-    const chip = document.createElement("div");
-    chip.className = "soldier-chip";
+  fileInput.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-    const info = document.createElement("div");
-    info.textContent = `${s.name} (מח' ${s.platoon || "-"})`;
+    if (fileInfo) fileInfo.textContent = `טוען את ${file.name}...`;
+    console.log("נבחר קובץ:", file.name);
 
-    const controls = document.createElement("div");
-    controls.style.display = "flex";
-    controls.style.gap = "4px";
-    controls.style.alignItems = "center";
-
-    const select = document.createElement("select");
-    for (const st of statuses) {
-      const opt = document.createElement("option");
-      opt.value = st;
-      opt.textContent = st;
-      if (s.status === st) opt.selected = true;
-      select.appendChild(opt);
+    try {
+      loadedData = await readWorkbookData(file);
+      if (fileInfo) {
+        fileInfo.textContent = `${file.name} — ${loadedData.soldiers.length} חיילים, ${loadedData.tomorrowSlots.length} משבצות`;
+      }
+      renderSoldiersEditor(loadedData.soldiers);
+      if (soldiersCard) soldiersCard.hidden = false;
+      if (resultCard) resultCard.hidden = true;
+      if (exportBtn) exportBtn.disabled = true;
+    } catch (err) {
+      console.error("שגיאה בקריאת הקובץ:", err);
+      if (fileInfo) fileInfo.textContent = `שגיאה: ${err.message || "קריאת הקובץ נכשלה"}`;
+      alert(err.message || "שגיאה בקריאת הקובץ");
+    } finally {
+      e.target.value = "";
     }
-    select.addEventListener("change", () => {
-      s.status = select.value;
-    });
-
-    const arriveInput = document.createElement("input");
-    arriveInput.type = "time";
-    arriveInput.title = "שעת הגעה";
-    arriveInput.value = formatHourForInput(s.arriveAt);
-    arriveInput.addEventListener("change", () => {
-      s.arriveAt = arriveInput.value ? parseTomorrowHour(arriveInput.value) : null;
-    });
-
-    const leaveInput = document.createElement("input");
-    leaveInput.type = "time";
-    leaveInput.title = "שעת יציאה";
-    leaveInput.value = formatHourForInput(s.leaveAt);
-    leaveInput.addEventListener("change", () => {
-      s.leaveAt = leaveInput.value ? parseTomorrowHour(leaveInput.value) : null;
-    });
-
-    controls.append(select, arriveInput, leaveInput);
-    chip.append(info, controls);
-    soldiersList.appendChild(chip);
-  }
-}
-
-generateBtn.addEventListener("click", () => {
-  if (!loadedData) return;
-  const { assignments, warnings } = generateTomorrowSchedule({
-    soldiers: loadedData.soldiers,
-    postRules: loadedData.postRules,
-    tomorrowSlots: loadedData.tomorrowSlots,
-    yesterdayShifts: loadedData.yesterdayShifts,
   });
 
-  lastAssignments = assignments;
-  renderPreview(assignments, warnings);
-  resultCard.hidden = false;
-  exportBtn.disabled = false;
-});
+  function renderSoldiersEditor(soldiers) {
+    if (!soldiersList) return;
+    soldiersList.innerHTML = "";
+    const statuses = ["בבסיס", "יוצא", "גימלים"];
 
-function renderPreview(assignments, warnings) {
-  previewBody.innerHTML = "";
-  for (const a of assignments) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td>${a.post}</td>
-      <td>${a.fullDay ? "כל היום" : `${a.start} - ${a.end}`}</td>
-      <td>${a.assignees.join(", ") || "—"}</td>
-      <td>${a.notes || ""}</td>
-    `;
-    previewBody.appendChild(tr);
+    for (const s of soldiers) {
+      const chip = document.createElement("div");
+      chip.className = "soldier-chip";
+
+      const info = document.createElement("div");
+      info.textContent = `${s.name} (מח' ${s.platoon || "-"})`;
+
+      const controls = document.createElement("div");
+      controls.style.display = "flex";
+      controls.style.gap = "4px";
+      controls.style.alignItems = "center";
+
+      const select = document.createElement("select");
+      for (const st of statuses) {
+        const opt = document.createElement("option");
+        opt.value = st;
+        opt.textContent = st;
+        if (s.status === st) opt.selected = true;
+        select.appendChild(opt);
+      }
+      select.addEventListener("change", () => {
+        s.status = select.value;
+      });
+
+      const arriveInput = document.createElement("input");
+      arriveInput.type = "time";
+      arriveInput.title = "שעת הגעה";
+      arriveInput.value = formatHourForInput(s.arriveAt);
+      arriveInput.addEventListener("change", () => {
+        s.arriveAt = arriveInput.value ? parseTomorrowHour(arriveInput.value) : null;
+      });
+
+      const leaveInput = document.createElement("input");
+      leaveInput.type = "time";
+      leaveInput.title = "שעת יציאה";
+      leaveInput.value = formatHourForInput(s.leaveAt);
+      leaveInput.addEventListener("change", () => {
+        s.leaveAt = leaveInput.value ? parseTomorrowHour(leaveInput.value) : null;
+      });
+
+      controls.append(select, arriveInput, leaveInput);
+      chip.append(info, controls);
+      soldiersList.appendChild(chip);
+    }
   }
 
-  summaryBadge.textContent = `${assignments.length} משבצות`;
-  if (warnings.length) {
-    warningsBox.hidden = false;
-    warningsList.innerHTML = warnings.map((w) => `<li>${w}</li>`).join("");
-  } else {
-    warningsBox.hidden = true;
+  generateBtn?.addEventListener("click", () => {
+    if (!loadedData) return;
+    const { assignments, warnings } = generateTomorrowSchedule({
+      soldiers: loadedData.soldiers,
+      postRules: loadedData.postRules,
+      tomorrowSlots: loadedData.tomorrowSlots,
+      yesterdayShifts: loadedData.yesterdayShifts,
+    });
+
+    lastAssignments = assignments;
+    renderPreview(assignments, warnings);
+    if (resultCard) resultCard.hidden = false;
+    if (exportBtn) exportBtn.disabled = false;
+  });
+
+  function renderPreview(assignments, warnings) {
+    if (!previewBody) return;
+    previewBody.innerHTML = "";
+    for (const a of assignments) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${a.post}</td>
+        <td>${a.fullDay ? "כל היום" : `${a.start} - ${a.end}`}</td>
+        <td>${a.assignees.join(", ") || "—"}</td>
+        <td>${a.notes || ""}</td>
+      `;
+      previewBody.appendChild(tr);
+    }
+
+    if (summaryBadge) summaryBadge.textContent = `${assignments.length} משבצות`;
+    if (warningsBox && warningsList) {
+      if (warnings.length) {
+        warningsBox.hidden = false;
+        warningsList.innerHTML = warnings.map((w) => `<li>${w}</li>`).join("");
+      } else {
+        warningsBox.hidden = true;
+      }
+    }
   }
+
+  exportBtn?.addEventListener("click", async () => {
+    if (!loadedData || !lastAssignments) return;
+    try {
+      const blob = await writeScheduleWorkbook(loadedData, lastAssignments);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "shavtzak_tomorrow.xlsx";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error("שגיאה בייצוא הקובץ:", err);
+      alert(err.message || "ייצוא הקובץ נכשל");
+    }
+  });
 }
 
-exportBtn.addEventListener("click", async () => {
-  if (!loadedData || !lastAssignments) return;
-  const blob = await writeScheduleWorkbook(loadedData, lastAssignments);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "shavtzak_tomorrow.xlsx";
-  a.click();
-  URL.revokeObjectURL(url);
-});
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initApp);
+} else {
+  initApp();
+}
