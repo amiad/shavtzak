@@ -489,4 +489,369 @@ async function readWorkbookData(file) {
         if (soldierNames.has(val) && hourVal != null) {
           const matchedRule = postRules.find((r) => {
             const rg = parseRange(r.range);
-            return rg
+            return rg && colNumber >= rg.startCol && colNumber <= rg.endCol;
+          });
+          const dur = matchedRule ? matchedRule.duration : 2;
+          yesterdayShifts.push({
+            soldierName: val,
+            post: matchedRule ? matchedRule.post : "כללי",
+            start: hourVal,
+            end: hourVal + dur,
+            fullDay: matchedRule ? matchedRule.fullDay : false,
+            noRestAfter: matchedRule ? matchedRule.noRestAfter : false,
+          });
+        }
+      });
+    });
+  }
+
+  return { wb, soldiers, postRules, tomorrowSlots, yesterdayShifts };
+}
+
+function cloneSheetLayout(sourceSheet, targetSheet) {
+  sourceSheet.columns.forEach((col, idx) => {
+    if (col && col.width) {
+      targetSheet.getColumn(idx + 1).width = col.width;
+    }
+  });
+
+  sourceSheet.eachRow({ includeEmpty: true }, (srcRow, rowNumber) => {
+    const dstRow = targetSheet.getRow(rowNumber);
+    dstRow.height = srcRow.height;
+
+    srcRow.eachCell({ includeEmpty: true }, (srcCell, colNumber) => {
+      const dstCell = dstRow.getCell(colNumber);
+      dstCell.value = srcCell.value;
+      if (srcCell.style) {
+        dstCell.style = JSON.parse(JSON.stringify(srcCell.style));
+      }
+    });
+  });
+
+  const merges = sourceSheet.model?.merges || [];
+  for (const mergeRange of merges) {
+    try {
+      targetSheet.mergeCells(mergeRange);
+    } catch (_) {
+      // מתעלם אם כבר מוזג
+    }
+  }
+}
+
+function getMergeAnchorMap(sheet) {
+  const anchorMap = new Map();
+  const merges = sheet.model?.merges || [];
+
+  for (const ref of merges) {
+    const m = String(ref).match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
+    if (!m) continue;
+    const colToNum = (col) =>
+      col.toUpperCase().split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0);
+    const r1 = Number(m[2]);
+    const c1 = colToNum(m[1]);
+    const r2 = Number(m[4]);
+    const c2 = colToNum(m[3]);
+
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        anchorMap.set(`${r},${c}`, { row: r1, col: c1 });
+      }
+    }
+  }
+  return anchorMap;
+}
+
+function writeAnchoredCell(sheet, anchorMap, row, col, value, templateSheet) {
+  const anchor = anchorMap.get(`${row},${col}`) || { row, col };
+  const cell = sheet.getCell(anchor.row, anchor.col);
+  const tpl = templateSheet?.getCell(anchor.row, anchor.col);
+  cell.value = value;
+  if (tpl?.style) {
+    cell.style = JSON.parse(JSON.stringify(tpl.style));
+  }
+}
+
+async function writeScheduleWorkbook(loaded, assignments) {
+  const { wb, postRules } = loaded;
+  const sourceSheet = wb.getWorksheet("שבצק") || wb.worksheets[0];
+
+  const existingOut = wb.getWorksheet("שבצק_מחר");
+  if (existingOut) wb.removeWorksheet(existingOut.id);
+
+  const outSheet = wb.addWorksheet("שבצק_מחר", {
+    views: sourceSheet?.views
+      ? JSON.parse(JSON.stringify(sourceSheet.views))
+      : [{ rightToLeft: true }],
+  });
+
+  if (sourceSheet) {
+    cloneSheetLayout(sourceSheet, outSheet);
+  }
+
+  const anchorMap = getMergeAnchorMap(outSheet);
+
+  for (const rule of postRules) {
+    const rg = parseRange(rule.range);
+    if (!rg) continue;
+    const isSplitBlock = rule.post === 'חמ"ל' || rule.post === "פטרול לילה";
+
+    for (let r = rg.startRow; r <= rg.endRow; r++) {
+      for (let c = rg.startCol; c <= rg.endCol; c++) {
+        if (isSplitBlock && c === rg.startCol) continue;
+        const anchor = anchorMap.get(`${r},${c}`);
+        if (anchor && (anchor.row !== r || anchor.col !== c)) continue;
+        outSheet.getCell(r, c).value = null;
+      }
+    }
+  }
+
+  const byPost = new Map();
+  for (const a of assignments) {
+    if (!byPost.has(a.post)) byPost.set(a.post, []);
+    byPost.get(a.post).push(a);
+  }
+
+  for (const rule of postRules) {
+    const rg = parseRange(rule.range);
+    if (!rg) continue;
+    const slots = byPost.get(rule.post) || [];
+    if (!slots.length) continue;
+
+    if (rule.count === "ALL") {
+      const names = slots[0]?.assignees || [];
+      let idx = 0;
+      for (let r = rg.startRow; r <= rg.endRow && idx < names.length; r++) {
+        for (let c = rg.startCol; c <= rg.endCol && idx < names.length; c++) {
+          writeAnchoredCell(outSheet, anchorMap, r, c, names[idx++], sourceSheet);
+        }
+      }
+      continue;
+    }
+
+    if (rule.fullDay && slots.length === 1) {
+      writeAnchoredCell(
+        outSheet,
+        anchorMap,
+        rg.startRow,
+        rg.startCol,
+        slots[0].assignees.join(", "),
+        sourceSheet
+      );
+      continue;
+    }
+
+    const rowsCount = rg.endRow - rg.startRow + 1;
+    for (let i = 0; i < rowsCount && i < slots.length; i++) {
+      const r = rg.startRow + i;
+      const targetCol =
+        rule.post === 'חמ"ל' || rule.post === "פטרול לילה"
+          ? Math.min(rg.endCol, rg.startCol + 1)
+          : rg.startCol;
+      writeAnchoredCell(outSheet, anchorMap, r, targetCol, slots[i].assignees.join(", "), sourceSheet);
+    }
+  }
+
+  const oldWarn = wb.getWorksheet("אזהרות_מחר");
+  if (oldWarn) wb.removeWorksheet(oldWarn.id);
+  const warnings = assignments.filter((a) => a.notes);
+  if (warnings.length) {
+    const warnSheet = wb.addWorksheet("אזהרות_מחר");
+    warnSheet.views = [{ rightToLeft: true }];
+    warnSheet.addRow(["עמדה", "שעות", "הערה"]);
+    for (const a of warnings) {
+      warnSheet.addRow([a.post, a.fullDay ? "כל היום" : `${a.start}-${a.end}`, a.notes]);
+    }
+  }
+
+  const buffer = await wb.xlsx.writeBuffer();
+  return new Blob([buffer], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+}
+
+async function downloadStarterTemplate() {
+  const wb = new ExcelJS.Workbook();
+
+  const roster = wb.addWorksheet("מצבה");
+  roster.addRow([
+    "שם",
+    "מחלקה",
+    "תפקידים",
+    "תפקיד מועדף",
+    "סטטוס",
+    "שעת יציאה",
+    "שעת הגעה",
+    "תוספת מנוחה (שעות)",
+    "קנס פיצוי",
+  ]);
+  roster.addRow(["דני", 1, "לוחם", "רגיל", "בבסיס", "", "", 0, 0]);
+  roster.addRow(["יוסי", 1, "לוחם, מפקד", "פיקוד", "בבסיס", "", "10:00", 0, 0]);
+  roster.addRow(["נועה", 2, 'לוחם, חמ"ל', 'חמ"ל', "בבסיס", "14:00", "", 0, 0]);
+  roster.addRow(["אורי", 3, 'לוחם, חפ"ק', "פיקוד", "בבסיס", "", "", 0, 0]);
+
+  const rules = wb.addWorksheet("כללים");
+  rules.addRow([
+    "עמדה",
+    "סוג",
+    "טווח תאים",
+    "טווח שעות",
+    "אורך (שעות)",
+    "כמות",
+    "מנוחה מועדפת אחרי",
+    "מנוחה מינימלית אחרי",
+    "כשירות חובה",
+    "אותה מחלקה",
+    "עדיפות",
+    "הרכב נדרש",
+  ]);
+  rules.addRow(["כחול", "רגיל", "B4:B15", "22:00-20:00", 2, 1, 6, 4, "לוחם", "לא", 5, ""]);
+  rules.addRow(["כרמל", "רגיל", "F4:F8", "0", 24, 4, 0, 0, "", "כן", 9, "מפקד:1, לוחם:3"]);
+  rules.addRow(['חפ"ק', "פיקוד", "G4:G6", "0", 24, "הכול", 0, 0, 'חפ"ק', "לא", 9, ""]);
+  rules.addRow(["קצין מוצב", "פיקוד", "H4:H4", "22:00-00:00", 24, 1, 0, 0, "מפקד", "לא", 10, ""]);
+  rules.addRow(["כוננות רחפן", "רחפן", "H6:H7", "02:00-06:00", 24, 1, 0, 0, "רחפן", "לא", 9, ""]);
+
+  wb.addWorksheet("שבצק");
+
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "shavtzak_template.xlsx";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// --- 5. חיבור לממשק ---
+let loadedData = null;
+let lastAssignments = null;
+
+const fileInput = document.getElementById("fileInput");
+const fileInfo = document.getElementById("fileInfo");
+const soldiersCard = document.getElementById("soldiersCard");
+const soldiersList = document.getElementById("soldiersList");
+const generateBtn = document.getElementById("generateBtn");
+const resultCard = document.getElementById("resultCard");
+const previewBody = document.querySelector("#previewTable tbody");
+const warningsBox = document.getElementById("warningsBox");
+const warningsList = document.getElementById("warningsList");
+const summaryBadge = document.getElementById("summaryBadge");
+const exportBtn = document.getElementById("exportBtn");
+const downloadTemplateBtn = document.getElementById("downloadTemplateBtn");
+
+downloadTemplateBtn.addEventListener("click", downloadStarterTemplate);
+
+fileInput.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    loadedData = await readWorkbookData(file);
+    fileInfo.textContent = `${file.name} — ${loadedData.soldiers.length} חיילים, ${loadedData.tomorrowSlots.length} משבצות`;
+    renderSoldiersEditor(loadedData.soldiers);
+    soldiersCard.hidden = false;
+    resultCard.hidden = true;
+    exportBtn.disabled = true;
+  } catch (err) {
+    alert(err.message || "שגיאה בקריאת הקובץ");
+  }
+});
+
+function renderSoldiersEditor(soldiers) {
+  soldiersList.innerHTML = "";
+  const statuses = ["בבסיס", "יוצא", "גימלים"];
+
+  for (const s of soldiers) {
+    const chip = document.createElement("div");
+    chip.className = "soldier-chip";
+
+    const info = document.createElement("div");
+    info.textContent = `${s.name} (מח' ${s.platoon || "-"})`;
+
+    const controls = document.createElement("div");
+    controls.style.display = "flex";
+    controls.style.gap = "4px";
+    controls.style.alignItems = "center";
+
+    const select = document.createElement("select");
+    for (const st of statuses) {
+      const opt = document.createElement("option");
+      opt.value = st;
+      opt.textContent = st;
+      if (s.status === st) opt.selected = true;
+      select.appendChild(opt);
+    }
+    select.addEventListener("change", () => {
+      s.status = select.value;
+    });
+
+    const arriveInput = document.createElement("input");
+    arriveInput.type = "time";
+    arriveInput.title = "שעת הגעה";
+    arriveInput.value = formatHourForInput(s.arriveAt);
+    arriveInput.addEventListener("change", () => {
+      s.arriveAt = arriveInput.value ? parseTomorrowHour(arriveInput.value) : null;
+    });
+
+    const leaveInput = document.createElement("input");
+    leaveInput.type = "time";
+    leaveInput.title = "שעת יציאה";
+    leaveInput.value = formatHourForInput(s.leaveAt);
+    leaveInput.addEventListener("change", () => {
+      s.leaveAt = leaveInput.value ? parseTomorrowHour(leaveInput.value) : null;
+    });
+
+    controls.append(select, arriveInput, leaveInput);
+    chip.append(info, controls);
+    soldiersList.appendChild(chip);
+  }
+}
+
+generateBtn.addEventListener("click", () => {
+  if (!loadedData) return;
+  const { assignments, warnings } = generateTomorrowSchedule({
+    soldiers: loadedData.soldiers,
+    postRules: loadedData.postRules,
+    tomorrowSlots: loadedData.tomorrowSlots,
+    yesterdayShifts: loadedData.yesterdayShifts,
+  });
+
+  lastAssignments = assignments;
+  renderPreview(assignments, warnings);
+  resultCard.hidden = false;
+  exportBtn.disabled = false;
+});
+
+function renderPreview(assignments, warnings) {
+  previewBody.innerHTML = "";
+  for (const a of assignments) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${a.post}</td>
+      <td>${a.fullDay ? "כל היום" : `${a.start} - ${a.end}`}</td>
+      <td>${a.assignees.join(", ") || "—"}</td>
+      <td>${a.notes || ""}</td>
+    `;
+    previewBody.appendChild(tr);
+  }
+
+  summaryBadge.textContent = `${assignments.length} משבצות`;
+  if (warnings.length) {
+    warningsBox.hidden = false;
+    warningsList.innerHTML = warnings.map((w) => `<li>${w}</li>`).join("");
+  } else {
+    warningsBox.hidden = true;
+  }
+}
+
+exportBtn.addEventListener("click", async () => {
+  if (!loadedData || !lastAssignments) return;
+  const blob = await writeScheduleWorkbook(loadedData, lastAssignments);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "shavtzak_tomorrow.xlsx";
+  a.click();
+  URL.revokeObjectURL(url);
+});
